@@ -103,8 +103,7 @@ export function exportEntries(
   return { filename: `${meta.key}.csv`, content: `\uFEFF${lines.join('\n')}` }
 }
 
-export function downloadEntries(key: string, filters: Record<string, string> = {}): void {
-  const { filename, content } = exportEntries(key, filters)
+export function saveTextFile(filename: string, content: string): void {
   const blob = new Blob([content], { type: 'text/csv;charset=utf-8' })
   const url = URL.createObjectURL(blob)
   const anchor = document.createElement('a')
@@ -114,6 +113,11 @@ export function downloadEntries(key: string, filters: Record<string, string> = {
   anchor.click()
   document.body.removeChild(anchor)
   URL.revokeObjectURL(url)
+}
+
+export function downloadEntries(key: string, filters: Record<string, string> = {}): void {
+  const { filename, content } = exportEntries(key, filters)
+  saveTextFile(filename, content)
 }
 
 export function loadOverview(): OverviewResult {

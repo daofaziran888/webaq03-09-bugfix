@@ -50,6 +50,9 @@ export interface CrossFlowAction {
   execute: () => CrossFlowResult
 }
 
+/** 检查读取记录的数据源；交付核查用冻结点时的快照，避免清单范围和证据区间错位。 */
+export type RowSource = (key: string) => EntryRow[]
+
 // =====================================================
 // 辅助函数
 // =====================================================
@@ -86,11 +89,11 @@ function isBefore(d1: Date, d2: Date): boolean {
  * 1. 样品登记关联检测项目和分析记录
  * sample 已确认后，project 和 analysis 中应有对应样品编号的记录
  */
-export function checkSampleAssociation(): CrossFlowCheck[] {
+export function checkSampleAssociation(source: RowSource = listRows): CrossFlowCheck[] {
   const checks: CrossFlowCheck[] = []
-  const samples = listRows('sample').filter((r) => r.status === '已确认')
-  const projects = listRows('project')
-  const analyses = listRows('analysis')
+  const samples = source('sample').filter((r) => r.status === '已确认')
+  const projects = source('project')
+  const analyses = source('analysis')
   const projectSamples = new Set(projects.map((r) => String(r['样品编号'] ?? '')))
   const analysisSamples = new Set(analyses.map((r) => String(r['样品编号'] ?? '')))
 
@@ -123,10 +126,10 @@ export function checkSampleAssociation(): CrossFlowCheck[] {
  * 2. 标准曲线相关系数低影响分析结果的检测值修正
  * curve 相关系数 < 0.995 的曲线，对应 analysis 检测值标记为待修正
  */
-export function checkCurveCoefficient(): CrossFlowCheck[] {
+export function checkCurveCoefficient(source: RowSource = listRows): CrossFlowCheck[] {
   const checks: CrossFlowCheck[] = []
-  const curves = listRows('curve').filter((r) => r.status === '已确认')
-  const analyses = listRows('analysis')
+  const curves = source('curve').filter((r) => r.status === '已确认')
+  const analyses = source('analysis')
 
   for (const c of curves) {
     const coeff = parseNum(String(c['相关系数'] ?? ''))
@@ -155,10 +158,10 @@ export function checkCurveCoefficient(): CrossFlowCheck[] {
  * 3. 质控样实测值偏离标称值触发复核
  * qc 实测值与标称值偏差 > 10% 时触发 review 复核
  */
-export function checkQcDeviation(): CrossFlowCheck[] {
+export function checkQcDeviation(source: RowSource = listRows): CrossFlowCheck[] {
   const checks: CrossFlowCheck[] = []
-  const qcs = listRows('qc').filter((r) => r.status === '已确认')
-  const reviews = listRows('review')
+  const qcs = source('qc').filter((r) => r.status === '已确认')
+  const reviews = source('review')
 
   for (const q of qcs) {
     const nominal = parseNum(String(q['标称值'] ?? ''))
@@ -192,10 +195,10 @@ export function checkQcDeviation(): CrossFlowCheck[] {
  * 4. 平行样相对偏差超标触发分析记录重测
  * parallel 相对偏差 > 20% 触发对应 analysis 记录为异常
  */
-export function checkParallelDeviation(): CrossFlowCheck[] {
+export function checkParallelDeviation(source: RowSource = listRows): CrossFlowCheck[] {
   const checks: CrossFlowCheck[] = []
-  const parallels = listRows('parallel').filter((r) => r.status === '已确认')
-  const analyses = listRows('analysis')
+  const parallels = source('parallel').filter((r) => r.status === '已确认')
+  const analyses = source('analysis')
 
   for (const p of parallels) {
     const deviation = parseNum(String(p['相对偏差'] ?? ''))
@@ -223,10 +226,10 @@ export function checkParallelDeviation(): CrossFlowCheck[] {
  * 5. 试剂过期影响检测项目状态
  * reagent 有效期早于当前日期，关联 project 状态变更为异常
  */
-export function checkReagentExpiry(): CrossFlowCheck[] {
+export function checkReagentExpiry(source: RowSource = listRows): CrossFlowCheck[] {
   const checks: CrossFlowCheck[] = []
-  const reagents = listRows('reagent').filter((r) => r.status === '已确认')
-  const projects = listRows('project')
+  const reagents = source('reagent').filter((r) => r.status === '已确认')
+  const projects = source('project')
   const now = today()
 
   for (const r of reagents) {
@@ -252,10 +255,10 @@ export function checkReagentExpiry(): CrossFlowCheck[] {
  * 6. 空白实验空白值超标影响同批次分析记录
  * blank 空白值 > 0.01 时影响同检测指标的 analysis 记录
  */
-export function checkBlankExceedance(): CrossFlowCheck[] {
+export function checkBlankExceedance(source: RowSource = listRows): CrossFlowCheck[] {
   const checks: CrossFlowCheck[] = []
-  const blanks = listRows('blank').filter((r) => r.status === '已确认')
-  const analyses = listRows('analysis')
+  const blanks = source('blank').filter((r) => r.status === '已确认')
+  const analyses = source('analysis')
 
   for (const b of blanks) {
     const blankValue = parseNum(String(b['空白值'] ?? ''))
@@ -287,9 +290,9 @@ export function checkBlankExceedance(): CrossFlowCheck[] {
  * 7. 标准溶液浓度过期触发质控样复核
  * solution 配制日期 > 90 天视为过期，触发 qc 复核
  */
-export function checkSolutionExpiry(): CrossFlowCheck[] {
+export function checkSolutionExpiry(source: RowSource = listRows): CrossFlowCheck[] {
   const checks: CrossFlowCheck[] = []
-  const solutions = listRows('solution').filter((r) => r.status === '已确认')
+  const solutions = source('solution').filter((r) => r.status === '已确认')
   const now = today()
   const ms90Days = 90 * 24 * 60 * 60 * 1000
 
@@ -298,7 +301,7 @@ export function checkSolutionExpiry(): CrossFlowCheck[] {
     if (!prepDate) continue
     if (now.getTime() - prepDate.getTime() <= ms90Days) continue
 
-    const qcs = listRows('qc')
+    const qcs = source('qc')
     checks.push({
       id: `solution-expiry-${s.id}`,
       triggerModule: 'solution',
@@ -318,10 +321,10 @@ export function checkSolutionExpiry(): CrossFlowCheck[] {
  * 8. 温湿度异常影响分析记录 review 标记
  * room 温度 > 30℃ 或湿度 > 80% 视为异常
  */
-export function checkRoomAbnormal(): CrossFlowCheck[] {
+export function checkRoomAbnormal(source: RowSource = listRows): CrossFlowCheck[] {
   const checks: CrossFlowCheck[] = []
-  const rooms = listRows('room').filter((r) => r.status === '已确认')
-  const analyses = listRows('analysis')
+  const rooms = source('room').filter((r) => r.status === '已确认')
+  const analyses = source('analysis')
 
   for (const r of rooms) {
     const temp = parseNum(String(r['温度读数'] ?? ''))
@@ -354,9 +357,9 @@ export function checkRoomAbnormal(): CrossFlowCheck[] {
  * 9. 仪器检定到期影响分析记录可靠性
  * instrument 检定日期距今 > 365 天视为到期
  */
-export function checkInstrumentCalibration(): CrossFlowCheck[] {
+export function checkInstrumentCalibration(source: RowSource = listRows): CrossFlowCheck[] {
   const checks: CrossFlowCheck[] = []
-  const instruments = listRows('instrument').filter((r) => r.status === '已确认')
+  const instruments = source('instrument').filter((r) => r.status === '已确认')
   const now = today()
   const ms365Days = 365 * 24 * 60 * 60 * 1000
 
@@ -365,7 +368,7 @@ export function checkInstrumentCalibration(): CrossFlowCheck[] {
     if (!calDate) continue
     if (now.getTime() - calDate.getTime() <= ms365Days) continue
 
-    const analyses = listRows('analysis')
+    const analyses = source('analysis')
     checks.push({
       id: `instrument-cal-${i.id}`,
       triggerModule: 'instrument',
@@ -385,10 +388,10 @@ export function checkInstrumentCalibration(): CrossFlowCheck[] {
  * 10. 废液累积量超标触发移交通知
  * waste 产生量 > 500 触发 handover 通知
  */
-export function checkWasteOverflow(): CrossFlowCheck[] {
+export function checkWasteOverflow(source: RowSource = listRows): CrossFlowCheck[] {
   const checks: CrossFlowCheck[] = []
-  const wastes = listRows('waste').filter((r) => r.status === '已确认')
-  const handovers = listRows('handover')
+  const wastes = source('waste').filter((r) => r.status === '已确认')
+  const handovers = source('handover')
 
   // 累计所有废液产生量
   let totalVolume = 0
@@ -418,21 +421,29 @@ export function checkWasteOverflow(): CrossFlowCheck[] {
 // 统一检查入口
 // =====================================================
 
-/** 执行全部跨模块数据流检查 */
-export function runAllChecks(): CrossFlowResult {
-  const allChecks: CrossFlowCheck[] = [
-    ...checkSampleAssociation(),
-    ...checkCurveCoefficient(),
-    ...checkQcDeviation(),
-    ...checkParallelDeviation(),
-    ...checkReagentExpiry(),
-    ...checkBlankExceedance(),
-    ...checkSolutionExpiry(),
-    ...checkRoomAbnormal(),
-    ...checkInstrumentCalibration(),
-    ...checkWasteOverflow(),
-  ]
+const CHECK_RUNNERS: Record<string, (source: RowSource) => CrossFlowCheck[]> = {
+  sample: checkSampleAssociation,
+  curve: checkCurveCoefficient,
+  qc: checkQcDeviation,
+  parallel: checkParallelDeviation,
+  reagent: checkReagentExpiry,
+  blank: checkBlankExceedance,
+  solution: checkSolutionExpiry,
+  room: checkRoomAbnormal,
+  instrument: checkInstrumentCalibration,
+  waste: checkWasteOverflow,
+}
 
+/** 执行全部跨模块数据流检查 */
+export function runAllChecks(source: RowSource = listRows): CrossFlowResult {
+  return collectChecks(Object.values(CHECK_RUNNERS), source)
+}
+
+function collectChecks(
+  runners: ((source: RowSource) => CrossFlowCheck[])[],
+  source: RowSource,
+): CrossFlowResult {
+  const allChecks = runners.flatMap((run) => run(source))
   const moduleSummary: Record<string, { total: number; failed: number }> = {}
   for (const c of allChecks) {
     const key = c.triggerModule
@@ -495,31 +506,10 @@ export function getCrossFlowActions(): CrossFlowAction[] {
 }
 
 function runSpecificChecks(modules: string[]): CrossFlowResult {
-  const allChecks: CrossFlowCheck[] = []
-  if (modules.includes('sample')) allChecks.push(...checkSampleAssociation())
-  if (modules.includes('curve')) allChecks.push(...checkCurveCoefficient())
-  if (modules.includes('qc')) allChecks.push(...checkQcDeviation())
-  if (modules.includes('parallel')) allChecks.push(...checkParallelDeviation())
-  if (modules.includes('reagent')) allChecks.push(...checkReagentExpiry())
-  if (modules.includes('blank')) allChecks.push(...checkBlankExceedance())
-  if (modules.includes('solution')) allChecks.push(...checkSolutionExpiry())
-  if (modules.includes('room')) allChecks.push(...checkRoomAbnormal())
-  if (modules.includes('instrument')) allChecks.push(...checkInstrumentCalibration())
-  if (modules.includes('waste')) allChecks.push(...checkWasteOverflow())
-
-  const moduleSummary: Record<string, { total: number; failed: number }> = {}
-  for (const c of allChecks) {
-    const key = c.triggerModule
-    if (!moduleSummary[key]) moduleSummary[key] = { total: 0, failed: 0 }
-    moduleSummary[key].total++
-    if (!c.ok) moduleSummary[key].failed++
-  }
-
-  return {
-    checks: allChecks,
-    moduleSummary,
-    hasFailed: allChecks.some((c) => !c.ok),
-  }
+  const runners = modules
+    .map((module) => CHECK_RUNNERS[module])
+    .filter((run): run is (source: RowSource) => CrossFlowCheck[] => Boolean(run))
+  return collectChecks(runners, listRows)
 }
 
 /**

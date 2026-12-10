@@ -70,27 +70,6 @@
       </tbody>
     </table></div>
 
-    <div v-if="showCreate" class="modal-backdrop" data-testid="create-modal">
-      <form class="modal" @submit.prevent="submitCreate">
-        <h3>登记{{ meta.entity }}</h3>
-        <label v-for="field in meta.fields" :key="field" class="create-field">
-          <span>{{ field }}</span>
-          <input v-model="createValues[field]" :data-testid="`create-${field}`" :required="meta.fields.slice(0, 3).includes(field)" />
-        </label>
-        <div class="page-actions">
-          <button class="btn" type="button" @click="showCreate = false">取消</button>
-          <button class="btn primary" data-testid="submit-create" type="submit" :disabled="creating">
-            {{ creating ? '提交中…' : '确认登记' }}
-          </button>
-        </div>
-      </form>
-    </div>
-
-    <footer class="page-foot">
-      <span>共 {{ total }} 条{{ meta.name }}记录</span>
-      <span v-if="errorMessage" class="error-text">{{ errorMessage }}</span>
-    </footer>
-
     <!-- 跨模块数据流面板 -->
     <section class="cross-panel" data-testid="cross-panel">
       <header class="cross-panel-head">
@@ -169,6 +148,45 @@
         </div>
       </div>
     </section>
+    <DeliveryPanel
+      v-if="meta.key === 'analysis'"
+      :key="`${meta.key}-delivery`"
+      ref="deliveryPanelRef"
+      module-key="analysis"
+      role="issue"
+      :query-rows="queriedRows"
+      :query-filters="queriedFilters"
+    />
+
+    <DeliveryPanel
+      v-if="meta.key === 'review'"
+      :key="`${meta.key}-review`"
+      module-key="review"
+      delivery-module="analysis"
+      role="review"
+    />
+
+    <div v-if="showCreate" class="modal-backdrop" data-testid="create-modal">
+      <form class="modal" @submit.prevent="submitCreate">
+        <h3>登记{{ meta.entity }}</h3>
+        <label v-for="field in meta.fields" :key="field" class="create-field">
+          <span>{{ field }}</span>
+          <input v-model="createValues[field]" :data-testid="`create-${field}`" :required="meta.fields.slice(0, 3).includes(field)" />
+        </label>
+        <div class="page-actions">
+          <button class="btn" type="button" @click="showCreate = false">取消</button>
+          <button class="btn primary" data-testid="submit-create" type="submit" :disabled="creating">
+            {{ creating ? '提交中…' : '确认登记' }}
+          </button>
+        </div>
+      </form>
+    </div>
+
+    <footer class="page-foot">
+      <span>共 {{ total }} 条{{ meta.name }}记录</span>
+      <span v-if="errorMessage" class="error-text">{{ errorMessage }}</span>
+    </footer>
+
   </section>
 </template>
 
@@ -177,12 +195,14 @@ import { computed, onMounted, ref } from 'vue'
 
 import {
   createEntry,
-  downloadEntries,
+  exportEntries,
   listEntries,
   moduleMeta,
   runAction as applyAction,
+  saveTextFile,
 } from '@/api/local-service'
 import type { EntryRow } from '@/data/types'
+import DeliveryPanel from '@/views/DeliveryPanel.vue'
 import {
   type CrossFlowAction,
   type CrossFlowResult,
@@ -199,6 +219,10 @@ const errorMessage = ref('')
 const filters = ref<Record<string, string>>({})
 const filterFields = meta.fields.slice(0, 3)
 const showCreate = ref(false)
+// 上一次查询实际命中的记录：交付就按这份快照冻结，之后的补填/筛选不会改写它
+const queriedRows = ref<EntryRow[]>([])
+const queriedFilters = ref<Record<string, string>>({})
+const deliveryPanelRef = ref<InstanceType<typeof DeliveryPanel> | null>(null)
 const creating = ref(false)
 const createValues = ref<Record<string, string>>({})
 const stats = computed(() => [
@@ -250,7 +274,16 @@ function resetFilters() {
 async function exportRows() {
   errorMessage.value = ''
   try {
-    await downloadEntries(meta.key, filters.value)
+    if (meta.key === 'analysis') {
+      // 分析清单导出走成套交付：冻结本次查询，再生成文件
+      const panel = deliveryPanelRef.value as unknown as { exportFromQuery?: () => Promise<void> | void } | null
+      if (panel?.exportFromQuery) {
+        await panel.exportFromQuery()
+        return
+      }
+    }
+    const file = exportEntries(meta.key, filters.value)
+    saveTextFile(file.filename, file.content)
   } catch (error) {
     errorMessage.value = error instanceof Error ? error.message : '导出失败'
   }
@@ -297,6 +330,8 @@ async function reload() {
     if (current !== requestNumber) return
     rows.value = payload.items
     total.value = payload.total
+    queriedRows.value = payload.items.map((row) => ({ ...row }))
+    queriedFilters.value = { ...filters.value }
   } catch (error) {
     if (current === requestNumber) errorMessage.value = error instanceof Error ? error.message : '业务列表读取失败'
   }
